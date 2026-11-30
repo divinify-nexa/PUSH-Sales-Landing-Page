@@ -23,6 +23,9 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
 
+<!-- Zerva intake: sends this applicant's answers to PUSH's Zerva account -->
+<script defer src="https://www.zerva.us/intake.js" data-token="bbbbbcd9338a58b1c2f81de1d506dba26338ebfe1dfbe09e" data-page="first-round-interview" data-endpoint="https://www.zerva.us/api/intake/sessions"></script>
+
 <!-- Divinify Telemetry — captures session even if main pipeline fails -->
 <script>
 (function() {
@@ -2439,6 +2442,41 @@
     }
   }
 
+  // ---- Zerva: confirmed final submit ----
+  // The Zerva script in <head> tracks the form as it is filled in. Here we hand
+  // it the final answers, mark the session submitted, then post that same state
+  // ourselves and wait for Zerva's reply, retrying twice. Resolves true only
+  // when Zerva confirmed the save. Never throws.
+  const ZERVA_ENDPOINT = 'https://www.zerva.us/api/intake/sessions';
+  async function sendToZerva(answers){
+    try {
+      const z = window.__zervaIntake;
+      if (!z) return false; // script blocked or not loaded
+      z.patchFormData(answers);
+      z.markSubmitted();
+      const body = JSON.stringify(Object.assign({}, z.getState(), {
+        submitted: true,
+        ended_at: new Date().toISOString()
+      }));
+      for (let attempt = 1; attempt <= 3; attempt++){
+        try {
+          const r = await fetch(ZERVA_ENDPOINT, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: body,
+            mode: 'cors',
+            credentials: 'omit'
+          });
+          if (r.ok) return true;
+        } catch (e) { /* network error: retry */ }
+        if (attempt < 3) await new Promise(res => setTimeout(res, 1500 * attempt));
+      }
+      return false;
+    } catch (e) {
+      return false;
+    }
+  }
+
   // SMS consent (optional). Never blocks or alters the submit flow.
   const smsConsentEl = document.getElementById('sms_consent');
   function smsConsentFields(){
@@ -2527,7 +2565,20 @@
         });
       }
 
-      const resp = await fetch(SUBMIT_URL, {
+      // Zerva is the record of truth. Send the final answers there and wait for
+      // Zerva to confirm it saved them (3 tries). The n8n post runs alongside as
+      // a backup copy and can no longer block a submission.
+      const zervaSend = sendToZerva({
+        name: data.get('name') || '',
+        phone: data.get('phone') || '',
+        email: data.get('email') || '',
+        transport: data.get('transport') || '',
+        start: data.get('start') || '',
+        video_apply: uploadState['video-apply'].url || 'Not received',
+        video_mindset: uploadState['video-mindset'].url || 'Not received',
+        sms_consent: smsConsentFields().sms_consent
+      });
+      const n8nSend = fetch(SUBMIT_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2540,8 +2591,10 @@
           video_mindset: video_mindset_url,
           ...smsConsentFields()
         })
-      });
-      if (!resp.ok) throw new Error('submit_webhook_failed_' + resp.status);
+      }).then(r => r.ok).catch(() => false);
+      const [zervaOk, n8nOk] = await Promise.all([zervaSend, n8nSend]);
+      if (!zervaOk) console.warn('[submit] Zerva did not confirm this submission');
+      if (!zervaOk && !n8nOk) throw new Error('submit_failed_zerva_and_webhook');
 
       // Mark telemetry session as successfully submitted (immediate, survives unload).
       if (window.__divinifyPatchNow){

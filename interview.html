@@ -26,174 +26,6 @@
 <!-- Zerva intake: sends this applicant's answers to PUSH's Zerva account -->
 <script defer src="https://www.zerva.us/intake.js" data-token="bbbbbcd9338a58b1c2f81de1d506dba26338ebfe1dfbe09e" data-page="first-round-interview" data-endpoint="https://www.zerva.us/api/intake/sessions"></script>
 
-<!-- Divinify Telemetry — captures session even if main pipeline fails -->
-<script>
-(function() {
-  const SUPABASE_URL = 'https://qugurstoyditcfhmmmrs.supabase.co';
-  const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InF1Z3Vyc3RveWRpdGNmaG1tbXJzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzI4MjI2NDQsImV4cCI6MjA4ODM5ODY0NH0.YwTAaudN4ZQDzdRF3PXttZYedPuY_Vhydd7aBoT9TX4';
-  const CLIENT_SLUG = 'push';
-  const PAGE_NAME = 'first-round-interview';
-
-  const sessionId = (crypto.randomUUID && crypto.randomUUID()) ||
-                    'sess-' + Date.now() + '-' + Math.random().toString(36).substr(2, 9);
-  const startTime = Date.now();
-  let formData = {};
-  let fieldHistory = [];
-  let scrollMaxPct = 0;
-  let clickCount = 0;
-  let focusEvents = 0;
-  let blurEvents = 0;
-  let saveTimer;
-  let initialized = false;
-
-  const headers = {
-    'apikey': SUPABASE_ANON_KEY,
-    'Authorization': 'Bearer ' + SUPABASE_ANON_KEY,
-    'Content-Type': 'application/json'
-  };
-
-  fetch(SUPABASE_URL + '/rest/v1/lead_sessions', {
-    method: 'POST',
-    headers: Object.assign({}, headers, { 'Prefer': 'return=minimal' }),
-    body: JSON.stringify({
-      session_id: sessionId,
-      client_slug: CLIENT_SLUG,
-      page_name: PAGE_NAME,
-      page_url: window.location.href,
-      user_agent: navigator.userAgent,
-      referrer: document.referrer || null
-    })
-  }).then(function() { initialized = true; })
-    .catch(function(err) { console.warn('[telemetry] init failed', err); });
-
-  function buildPayload() {
-    return {
-      form_data: formData,
-      field_history: fieldHistory.slice(-100),
-      scroll_max_pct: scrollMaxPct,
-      click_count: clickCount,
-      focus_events: focusEvents,
-      blur_events: blurEvents,
-      time_on_page_seconds: Math.floor((Date.now() - startTime) / 1000),
-      last_activity_at: new Date().toISOString()
-    };
-  }
-
-  function saveProgress() {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(function() {
-      if (!initialized) return;
-      fetch(SUPABASE_URL + '/rest/v1/lead_sessions?session_id=eq.' + sessionId, {
-        method: 'PATCH',
-        headers: Object.assign({}, headers, { 'Prefer': 'return=minimal' }),
-        body: JSON.stringify(buildPayload())
-      }).catch(function(err) { console.warn('[telemetry] save failed', err); });
-    }, 1500);
-  }
-
-  document.addEventListener('input', function(e) {
-    var el = e.target;
-    if (!el.name && !el.id) return;
-    var key = el.name || el.id;
-    var isSensitive = /password|ssn|credit|card|cvv/i.test(key);
-    formData[key] = isSensitive ? '[REDACTED]' : el.value;
-    fieldHistory.push({
-      field: key,
-      length: el.value.length,
-      timestamp: Date.now() - startTime
-    });
-    saveProgress();
-  });
-
-  document.addEventListener('focusin', function(e) {
-    if (e.target.matches && e.target.matches('input, textarea, select')) {
-      focusEvents++;
-      fieldHistory.push({
-        field: e.target.name || e.target.id,
-        event: 'focus',
-        timestamp: Date.now() - startTime
-      });
-      saveProgress();
-    }
-  });
-
-  document.addEventListener('focusout', function(e) {
-    if (e.target.matches && e.target.matches('input, textarea, select')) {
-      blurEvents++;
-    }
-  });
-
-  window.addEventListener('scroll', function() {
-    var scrolled = (window.scrollY + window.innerHeight) / document.documentElement.scrollHeight * 100;
-    if (scrolled > scrollMaxPct) {
-      scrollMaxPct = Math.min(100, Math.floor(scrolled));
-      saveProgress();
-    }
-  }, { passive: true });
-
-  document.addEventListener('click', function() { clickCount++; saveProgress(); });
-
-  document.addEventListener('submit', function() {
-    fetch(SUPABASE_URL + '/rest/v1/lead_sessions?session_id=eq.' + sessionId, {
-      method: 'PATCH',
-      headers: Object.assign({}, headers, { 'Prefer': 'return=minimal' }),
-      body: JSON.stringify(Object.assign({}, buildPayload(), { submission_attempted: true }))
-    }).catch(function() {});
-  }, true);
-
-  // Path B: expose a helper so the form code can patch video URLs into form_data
-  // as soon as each video finishes uploading to R2 (before submit).
-  window.__divinifyPatchFormData = function(patch) {
-    Object.assign(formData, patch);
-    saveProgress();
-  };
-
-  // Immediate, debounce-free patch that survives tab close. Only real table
-  // columns may go at the top level of the PATCH body; anything else is routed
-  // into form_data, otherwise PostgREST 400s the whole request on an unknown
-  // column (which is what silently dropped "submitted: true" before).
-  window.__divinifyPatchNow = function(patch) {
-    patch = patch || {};
-    var COLUMN_KEYS = { submitted:1, ended_at:1, submit_error:1, submit_error_at:1, submission_attempted:1 };
-    var cols = {};
-    Object.keys(patch).forEach(function(k) {
-      if (COLUMN_KEYS[k]) cols[k] = patch[k];
-      else formData[k] = patch[k];
-    });
-    if (!initialized) return;
-    var url = SUPABASE_URL + '/rest/v1/lead_sessions?session_id=eq.' + sessionId;
-    var body = JSON.stringify(Object.assign({}, buildPayload(), cols));
-    try {
-      fetch(url, {
-        method: 'PATCH',
-        headers: Object.assign({}, headers, { 'Prefer': 'return=minimal' }),
-        body: body,
-        keepalive: true
-      }).catch(function() {
-        navigator.sendBeacon(url + '&apikey=' + SUPABASE_ANON_KEY, new Blob([body], { type: 'application/json' }));
-      });
-    } catch (e) {
-      try { navigator.sendBeacon(url + '&apikey=' + SUPABASE_ANON_KEY, new Blob([body], { type: 'application/json' })); } catch (e2) {}
-    }
-  };
-
-  window.addEventListener('beforeunload', function() {
-    var payload = JSON.stringify(Object.assign({}, buildPayload(), {
-      ended_at: new Date().toISOString()
-    }));
-    var blob = new Blob([payload], { type: 'application/json' });
-    navigator.sendBeacon(
-      SUPABASE_URL + '/rest/v1/lead_sessions?session_id=eq.' + sessionId + '&apikey=' + SUPABASE_ANON_KEY,
-      blob
-    );
-  });
-
-  setInterval(saveProgress, 30000);
-
-  window.__divinifyTelemetry = { sessionId: sessionId, getState: buildPayload };
-})();
-</script>
-
 <style>
   :root{
     --ink:#0b0b0b;
@@ -1977,7 +1809,6 @@
       st.status = 'uploaded';
       st.lastError = '';
       renderUploadStatus(targetId);
-      patchVideoUrls();
     }catch(err){
       st.status = 'failed';
       st.url = '';
@@ -1986,17 +1817,6 @@
     }
     updateProgress();
     syncSubmitState();
-  }
-
-  // Push current video URLs into telemetry form_data so a session is
-  // recoverable even if the final submit never reaches n8n.
-  function patchVideoUrls(){
-    if (window.__divinifyPatchFormData){
-      window.__divinifyPatchFormData({
-        video1_url: uploadState['video-apply'].url,
-        video2_url: uploadState['video-mindset'].url
-      });
-    }
   }
 
   // Apply a file (from upload OR recording) to a video field, then upload it.
@@ -2438,9 +2258,6 @@
       + ' | conn=' + conn
       + ' | v1=' + a.status + '/' + mb(a.file) + (a.url ? '/saved' : '') + (a.lastError ? '/' + a.lastError : '')
       + ' | v2=' + m.status + '/' + mb(m.file) + (m.url ? '/saved' : '') + (m.lastError ? '/' + m.lastError : '');
-    if (window.__divinifyPatchNow){
-      window.__divinifyPatchNow({ submit_error: detail, submit_error_at: new Date().toISOString() });
-    }
   }
 
   // ---- Zerva: confirmed final submit ----
@@ -2488,13 +2305,6 @@
       sms_consent_at: new Date().toISOString()
     };
   }
-  // Telemetry records el.value ("yes") for checkboxes even when unchecked;
-  // overwrite with the real state so the dashboard never shows false consent.
-  if (smsConsentEl) smsConsentEl.addEventListener('change', () => {
-    if (window.__divinifyPatchFormData){
-      window.__divinifyPatchFormData({ sms_consent: smsConsentEl.checked ? 'yes' : 'no' });
-    }
-  });
 
   form.addEventListener('submit', async e => {
     e.preventDefault();
@@ -2556,16 +2366,6 @@
       const video_mindset_url = uploadState['video-mindset'].url || 'MISSING';
       const missingNow = missingVideos();
 
-      // Telemetry: record URLs + a missing flag for the recruiter dashboard.
-      if (window.__divinifyPatchFormData){
-        window.__divinifyPatchFormData({
-          video1_url: uploadState['video-apply'].url,
-          video2_url: uploadState['video-mindset'].url,
-          video_missing: missingNow.length > 0,
-          video_missing_which: missingNow.join(',')
-        });
-      }
-
       // Zerva is the record of truth. Send the final answers there and wait for
       // Zerva to confirm it saved them (3 tries). The n8n post runs alongside as
       // a backup copy and can no longer block a submission.
@@ -2596,15 +2396,6 @@
       const [zervaOk, n8nOk] = await Promise.all([zervaSend, n8nSend]);
       if (!zervaOk) console.warn('[submit] Zerva did not confirm this submission');
       if (!zervaOk && !n8nOk) throw new Error('submit_failed_zerva_and_webhook');
-
-      // Mark telemetry session as successfully submitted (immediate, survives unload).
-      if (window.__divinifyPatchNow){
-        window.__divinifyPatchNow({
-          submitted: true,
-          ended_at: new Date().toISOString(),
-          video_missing: missingNow.length > 0
-        });
-      }
 
       form.classList.add('hidden');
       progEl.classList.add('hidden');
